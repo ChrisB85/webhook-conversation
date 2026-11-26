@@ -95,6 +95,21 @@ class WebhookConversationEntity(
 
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
 
+    # hass.data key the google_cloud fork's stt.py writes (recognition.LAST_RECOGNITION); the assistant core reads the payload's "stt"
+    # (asystent_core.protocol.recognition). A contract between the three: change it in each.
+    _LAST_RECOGNITION = "google_cloud_stt_last"
+    _RECOGNITION_MAX_AGE_S = 60      # a stale recognition with the same words (typed later) is not this query's
+
+    def _recognition(self, query: str) -> dict[str, Any] | None:
+        """The recognizer's certainty and other hearings of exactly this query (the transcript it produced), or None."""
+        last = self.hass.data.get(self._LAST_RECOGNITION)
+        if not isinstance(last, dict) or str(last.get("text", "")).strip() != str(query).strip():
+            return None
+        if self.hass.loop.time() - float(last.get("t", 0)) > self._RECOGNITION_MAX_AGE_S:
+            return None
+        heard = {k: last[k] for k in ("confidence", "alternatives") if k in last}
+        return heard or None
+
     def _recent_local_turns(self, agent_id: str, minutes: int = 10, limit: int = 3) -> list[dict[str, Any]]:
         """Tury obsłużone lokalnie w pipeline'ach tego agenta (wszystkie satelity), od najstarszej."""
         data = self.hass.data.get("assist_pipeline")
@@ -158,6 +173,8 @@ class WebhookConversationEntity(
         payload["agent_id"] = user_input.agent_id
         payload["device_id"] = user_input.device_id
         payload["recent_local"] = self._recent_local_turns(user_input.agent_id)
+        if heard := self._recognition(payload["query"]):
+            payload["stt"] = heard
         payload["device_info"] = (
             (
                 device.dict_repr
